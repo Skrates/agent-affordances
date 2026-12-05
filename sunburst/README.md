@@ -1,7 +1,7 @@
 # sunburst
 
 Generate or edit one PNG with GPT Image, then save it with a JSON receipt. The
-default is `gpt-image-2.6-sunburst`, high quality, at `1536x1024`.
+default is `gpt-image-2.6-sunburst`, `xhigh` quality, at `1536x1024`.
 
 ## Install
 
@@ -15,6 +15,8 @@ The command reads `OPENAI_API_KEY`, then `~/.config/openai/api_key` if the varia
 is unset or empty. `OPENAI_BASE_URL` defaults to `https://api.openai.com/v1`.
 
 ## Use
+
+Set `--size WIDTHxHEIGHT` in pixels, or use `--size auto` to let the model choose.
 
 ```sh
 sunburst --guide

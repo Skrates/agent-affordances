@@ -169,7 +169,7 @@ def main(
     size: Annotated[
         str, typer.Option(help="Output dimensions (WIDTHxHEIGHT or auto).")
     ] = "1536x1024",
-    quality: Literal["low", "medium", "high", "xhigh", "max", "auto"] = "high",
+    quality: Literal["low", "medium", "high", "xhigh", "max", "auto"] = "xhigh",
     complexity: Annotated[
         Literal["low", "medium", "high"] | None, typer.Option(help="Model planning effort.")
     ] = None,

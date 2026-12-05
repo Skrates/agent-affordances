@@ -66,7 +66,7 @@ def test_generation_json_and_receipt(tmp_path: Path, mock_http: MockHTTP) -> Non
             "model": "gpt-image-2.6-sunburst",
             "prompt": "Keep the prompt intact.  ",
             "size": "1536x1024",
-            "quality": "high",
+            "quality": "xhigh",
             "n": 1,
             "output_format": "png",
             "stream": True,
@@ -101,6 +101,7 @@ def test_generation_json_and_receipt(tmp_path: Path, mock_http: MockHTTP) -> Non
     assert out.read_bytes() == PNG
     receipt = json.loads(out.with_suffix(".json").read_text())
     assert receipt["endpoint"] == "generations"
+    assert receipt["quality"] == "xhigh"
     assert receipt["request_id"] == "r1"
     assert receipt["usage"] == USAGE
     assert receipt["estimated_dollars"] == pytest.approx(0.0129)
@@ -122,6 +123,8 @@ def test_edit_sends_ordered_references_and_reads_final_stream_event(
         assert form.index(b'filename="base.PNG"') < form.index(b'filename="detail.webp"')
         assert b'name="prompt"\r\n\r\nUse image 2 for the detail.\n\r\n' in form
         assert b'name="stream"\r\n\r\ntrue\r\n' in form
+        assert b'name="size"\r\n\r\n2048x1152\r\n' in form
+        assert b'name="quality"\r\n\r\nhigh\r\n' in form
         frames = (
             'data: {"type":"image_edit.partial_image","b64_json":"unused"}\n\n'
             f"data: {json.dumps({'type': 'image_edit.completed', 'b64_json': IMAGE})}\n\n"
@@ -146,6 +149,10 @@ def test_edit_sends_ordered_references_and_reads_final_stream_event(
             str(base),
             "--image",
             str(detail),
+            "--size",
+            "2048x1152",
+            "--quality",
+            "high",
         ],
     )
     assert result.exit_code == 0, result.output
