@@ -1,29 +1,38 @@
 import base64
 import json
 import os
+import re
 import time
 from contextlib import closing
 from importlib.resources import files
+from io import BytesIO
 from pathlib import Path
 from typing import Annotated, Literal
 
 import httpx
 import typer
+from PIL import ExifTags, Image
 
-PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MODEL = "gpt-image-2.6-sunburst"
-PRICED_MODELS = {
+SUNBURST_FLARE_MODELS = {
     MODEL,
     "gpt-image-2.6-flare",
     "gpt-image-2.5-sunburst",
     "gpt-image-2.5-flare",
 }
+MAX_EDGE = 3840
+PIXEL_STEP = 16
+MAX_ASPECT_RATIO = 3
+MIN_PIXELS = 655_360
+MAX_PIXELS = 8_294_400
 IMAGE_TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
 }
+
+IMAGE_READ_ERRORS = (Image.DecompressionBombError, OSError, SyntaxError, ValueError)
 
 type Fields = dict[str, str | int]
 type Upload = tuple[str, tuple[str, bytes, str]]
@@ -42,6 +51,81 @@ def show_guide(value: bool) -> None:
             files("sunburst").joinpath("prompting-guide.md").read_text(encoding="utf-8"), nl=False
         )
         raise typer.Exit()
+
+
+def validate_size(size: str, model: str) -> None:
+    family = re.sub(r"-[0-9]{4}-[0-9]{2}-[0-9]{2}$", "", model)
+    if size == "auto" or family not in SUNBURST_FLARE_MODELS:
+        return
+    match = re.fullmatch(r"([1-9][0-9]*)x([1-9][0-9]*)", size)
+    if match is None:
+        raise typer.BadParameter("use WIDTHxHEIGHT in pixels or auto", param_hint="--size")
+    edges = match.groups()
+    limit = f"each edge must be at most {MAX_EDGE:,} pixels"
+    if max(map(len, edges)) > len(str(MAX_EDGE)):
+        raise typer.BadParameter(limit, param_hint="--size")
+    width, height = map(int, edges)
+    if max(width, height) > MAX_EDGE:
+        raise typer.BadParameter(limit, param_hint="--size")
+    unaligned = [str(edge) for edge in (width, height) if edge % PIXEL_STEP]
+    if unaligned:
+        raise typer.BadParameter(
+            f"edges must be multiples of {PIXEL_STEP} pixels. "
+            f"Adjust {', '.join(unaligned)}. For 16:9, use 2048x1152",
+            param_hint="--size",
+        )
+    if max(width, height) > MAX_ASPECT_RATIO * min(width, height):
+        raise typer.BadParameter(
+            f"aspect ratio must be between 1:{MAX_ASPECT_RATIO} and {MAX_ASPECT_RATIO}:1",
+            param_hint="--size",
+        )
+    if not MIN_PIXELS <= width * height <= MAX_PIXELS:
+        raise typer.BadParameter(
+            f"image area must be between {MIN_PIXELS:,} and {MAX_PIXELS:,} pixels",
+            param_hint="--size",
+        )
+
+
+def oriented_size(image: Image.Image) -> tuple[int, int]:
+    width, height = image.size
+    if image.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8):
+        return height, width
+    return width, height
+
+
+def markup_upload(markup: Path, base_image: bytes) -> Upload:
+    try:
+        with Image.open(BytesIO(base_image)) as base:
+            base_size = oriented_size(base)
+    except IMAGE_READ_ERRORS as error:
+        raise typer.BadParameter(
+            "could not read the first --image", param_hint="--markup"
+        ) from error
+
+    data = markup.read_bytes()
+    try:
+        with Image.open(BytesIO(data), formats=["PNG"]) as overlay:
+            width, height = base_size
+            if oriented_size(overlay) != base_size:
+                raise typer.BadParameter(
+                    f"overlay must match the first --image after orientation ({width}x{height})",
+                    param_hint="--markup",
+                )
+            if overlay.convert("RGBA").getchannel("A").getextrema() == (255, 255):
+                raise typer.BadParameter("overlay must contain transparency", param_hint="--markup")
+    except IMAGE_READ_ERRORS as error:
+        raise typer.BadParameter("could not read a PNG overlay", param_hint="--markup") from error
+    return "markup", (markup.name, data, "image/png")
+
+
+def png_dimensions(data: bytes) -> tuple[int, int]:
+    try:
+        with Image.open(BytesIO(data), formats=["PNG"]) as image:
+            dimensions = image.size
+            image.verify()
+    except IMAGE_READ_ERRORS as error:
+        raise RenderError("OpenAI did not return a valid PNG") from error
+    return dimensions
 
 
 def api_key() -> str:
@@ -111,8 +195,6 @@ def render(
                         ) from error
                     except (KeyError, TypeError, ValueError) as error:
                         raise RenderError("OpenAI returned an invalid image response") from error
-                    if not image.startswith(PNG_SIGNATURE):
-                        raise RenderError("OpenAI did not return PNG bytes")
                     return (
                         image,
                         usage,
@@ -130,7 +212,7 @@ def render(
 
 
 def estimated_dollars(usage: Usage | None, model: str) -> float | None:
-    if not usage or model not in PRICED_MODELS:
+    if not usage or model not in SUNBURST_FLARE_MODELS:
         return None
     given = usage.get("input_tokens_details")
     if not isinstance(given, dict):
@@ -165,6 +247,9 @@ def main(
         list[Path] | None,
         typer.Option(help="Edit input or reference, in prompt order. Repeatable."),
     ] = None,
+    markup: Annotated[
+        Path | None, typer.Option(help="Transparent PNG overlay matching the first edit image.")
+    ] = None,
     model: Annotated[str, typer.Option(help="Image API model ID.")] = MODEL,
     size: Annotated[
         str, typer.Option(help="Output dimensions (WIDTHxHEIGHT or auto).")
@@ -184,6 +269,11 @@ def main(
     if receipt == out:
         raise typer.BadParameter("--out must differ from its .json receipt")
     images = image or []
+    if markup is not None and not images:
+        raise typer.BadParameter(
+            "requires a base image supplied with --image", param_hint="--markup"
+        )
+    validate_size(size, model)
     endpoint = "edits" if images else "generations"
     key = ""
     try:
@@ -208,6 +298,9 @@ def main(
             if media_type is None:
                 raise typer.BadParameter(f"{path}: use a PNG, JPEG, or WebP reference")
             uploads.append(("image[]", (path.name, path.read_bytes(), media_type)))
+        if markup is not None:
+            _, (_, base_image, _) = uploads[0]
+            uploads.append(markup_upload(markup, base_image))
         base_url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
         out.parent.mkdir(parents=True, exist_ok=True)
         lock = receipt.with_suffix(".sunburst.lock")
@@ -223,16 +316,21 @@ def main(
                 timeout=httpx.Timeout(900, connect=300),
             ) as client:
                 result, usage, seconds, request_id = render(client, endpoint, fields, uploads)
+            output_width, output_height = png_dimensions(result)
             cost = estimated_dollars(usage, model)
             record = {
                 "endpoint": endpoint,
                 **fields,
                 "images": [str(path) for path in images],
+                "output_width": output_width,
+                "output_height": output_height,
                 "usage": usage,
                 "estimated_dollars": cost,
                 "seconds": seconds,
                 "request_id": request_id,
             }
+            if markup is not None:
+                record["markup"] = str(markup)
             with out.open("xb") as output:
                 output.write(result)
             with receipt.open("x", encoding="utf-8") as output:

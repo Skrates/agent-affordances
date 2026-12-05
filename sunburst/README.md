@@ -17,12 +17,17 @@ is unset or empty. `OPENAI_BASE_URL` defaults to `https://api.openai.com/v1`.
 ## Use
 
 Set `--size WIDTHxHEIGHT` in pixels, or use `--size auto` to let the model choose.
+For GPT Image 2.5 and 2.6 Sunburst and Flare, including dated snapshots, the CLI checks the
+[model's size limits](https://developers.openai.com/api/docs/guides/image-generation#size-and-quality-options)
+locally. Use `2048x1152` for a 16:9 image.
 
 ```sh
 sunburst --guide
 sunburst --prompt-file brief.txt --size 1536x864 --out shots/plate.png
 sunburst --prompt-file edit.txt --image shots/plate.png --image prop.webp \
   --complexity low --out shots/plate-edit.png
+sunburst --prompt-file edit.txt --image shots/plate.png --markup overlay.png \
+  --out shots/plate-markup-edit.png
 sunburst --prompt "Centered brass key, full silhouette and clear margins" \
   --background transparent --size 1024x1024 --out props/key.png
 ```
@@ -33,10 +38,18 @@ call. Paste the resulting prompt into `--prompt` or save it for `--prompt-file`.
 The command sends the prompt as written. With repeated `--image` flags, put
 the base frame first and name the references by number in the prompt.
 
+Add `--markup overlay.png` to guide a targeted edit on a supported model
+such as GPT Image 2.6 Sunburst or Flare. Draw the annotation on a transparent
+PNG that matches the displayed dimensions of the first `--image` after EXIF
+orientation. In the prompt, name the intended change and which details to
+preserve.
+
 Progress and failures go to stderr. On success, stdout shows the PNG path,
 elapsed time, and estimated cost. The adjacent JSON receipt records the
 submitted prompt, model settings, ordered input paths, API usage, estimated
-dollars, elapsed seconds, and request ID. Estimates use
+dollars, elapsed seconds, and request ID. The receipt preserves the requested
+`size` and records the PNG's actual pixel dimensions in `output_width` and
+`output_height`. It also records the `markup` path when supplied. Estimates use
 [standard GPT Image list prices](https://developers.openai.com/api/docs/pricing#image-generation)
 for Sunburst and Flare when usage is available.
 

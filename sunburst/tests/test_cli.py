@@ -1,10 +1,12 @@
 import base64
 import json
 from collections.abc import Callable, Iterator
+from io import BytesIO
 from pathlib import Path
 
 import httpx
 import pytest
+from PIL import ExifTags, Image
 from typer.testing import CliRunner
 
 from sunburst import cli
@@ -12,9 +14,14 @@ from sunburst import cli
 type RequestHandler = Callable[[httpx.Request], httpx.Response]
 type MockHTTP = Callable[[RequestHandler], None]
 
-PNG = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP2sAAAAASUVORK5CYII="
-)
+
+def png(size: tuple[int, int], alpha: int = 255) -> bytes:
+    with Image.new("RGBA", size, (255, 0, 0, alpha)) as image, BytesIO() as buffer:
+        image.save(buffer, format="PNG")
+        return buffer.getvalue()
+
+
+PNG = png((3, 2))
 IMAGE = base64.b64encode(PNG).decode()
 USAGE = {
     "input_tokens_details": {"text_tokens": 100, "image_tokens": 50},
@@ -102,6 +109,8 @@ def test_generation_json_and_receipt(tmp_path: Path, mock_http: MockHTTP) -> Non
     receipt = json.loads(out.with_suffix(".json").read_text())
     assert receipt["endpoint"] == "generations"
     assert receipt["quality"] == "xhigh"
+    assert receipt["size"] == "1536x1024"
+    assert (receipt["output_width"], receipt["output_height"]) == (3, 2)
     assert receipt["request_id"] == "r1"
     assert receipt["usage"] == USAGE
     assert receipt["estimated_dollars"] == pytest.approx(0.0129)
@@ -239,8 +248,8 @@ def test_retries_connection_failure_and_rate_limit(
     assert calls == 3
 
 
-@pytest.mark.parametrize("payload", [b"", b"another file type"])
-def test_empty_or_non_png_reply_writes_no_artifacts(
+@pytest.mark.parametrize("payload", [b"", b"another file type", PNG[:24]])
+def test_invalid_png_reply_writes_no_artifacts(
     tmp_path: Path, mock_http: MockHTTP, payload: bytes
 ) -> None:
     def malformed_image(request: httpx.Request) -> httpx.Response:
@@ -253,5 +262,140 @@ def test_empty_or_non_png_reply_writes_no_artifacts(
         cli.app, ["--prompt", "A frame", "--out", str(tmp_path / "plate.png")]
     )
     assert result.exit_code == 1, result.output
-    assert "did not return PNG bytes" in result.stderr
+    assert "did not return a valid PNG" in result.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("size", "message"),
+    [
+        ("1920\u00d71080", "use WIDTHxHEIGHT"),
+        ("1920x1080", "multiples of 16"),
+        ("3856x2160", "at most 3,840 pixels"),
+        ("2048x512", "aspect ratio"),
+        ("512x512", "image area"),
+        ("3840x3840", "image area"),
+    ],
+)
+def test_invalid_size_fails_before_request(tmp_path: Path, size: str, message: str) -> None:
+    out = tmp_path / "new" / "result.png"
+    run = CliRunner().invoke(
+        cli.app,
+        [
+            "--prompt",
+            "A frame",
+            "--out",
+            str(out),
+            "--size",
+            size,
+            "--model",
+            "gpt-image-2.5-flare-2026-09-08",
+        ],
+    )
+    assert run.exit_code == 2, run.output
+    assert message in run.stderr
+    assert not out.parent.exists()
+
+
+@pytest.mark.parametrize("rotated", [None, "base", "overlay"])
+def test_markup_multipart_and_auto_size_receipt(
+    tmp_path: Path, mock_http: MockHTTP, rotated: str | None
+) -> None:
+    base, reference, overlay = (tmp_path / name for name in ("base.jpg", "ref.png", "marks.png"))
+    with Image.new("RGB", (2, 3) if rotated == "base" else (3, 2)) as image:
+        orientation = image.getexif()
+        orientation[ExifTags.Base.Orientation] = 6 if rotated == "base" else 1
+        image.save(base, exif=orientation)
+    reference.write_bytes(png((5, 4)))
+    with Image.new("RGBA", (2, 3) if rotated == "overlay" else (3, 2)) as marks:
+        marks.putpixel((1, 1), (255, 0, 0, 255))
+        orientation = marks.getexif()
+        orientation[ExifTags.Base.Orientation] = 6 if rotated == "overlay" else 1
+        marks.save(overlay, exif=orientation)
+    overlay_bytes = overlay.read_bytes()
+
+    def edit(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/images/edits"
+        form = request.content
+        assert form.index(b'filename="base.jpg"') < form.index(b'filename="ref.png"')
+        assert base.read_bytes() in form
+        assert (
+            b'name="markup"; filename="marks.png"\r\nContent-Type: image/png\r\n\r\n'
+            + overlay_bytes
+        ) in form
+        assert b'name="size"\r\n\r\nauto\r\n' in form
+        return httpx.Response(200, json={"data": [{"b64_json": IMAGE}]})
+
+    mock_http(edit)
+    out = tmp_path / "result.png"
+    run = CliRunner().invoke(
+        cli.app,
+        [
+            "--prompt",
+            "Replace the marked prop.",
+            "--out",
+            str(out),
+            "--size",
+            "auto",
+            "--image",
+            str(base),
+            "--image",
+            str(reference),
+            "--markup",
+            str(overlay),
+        ],
+    )
+    assert run.exit_code == 0, run.output
+    receipt = json.loads(out.with_suffix(".json").read_text())
+    assert receipt["images"] == [str(base), str(reference)]
+    assert receipt["markup"] == str(overlay)
+    assert receipt["size"] == "auto"
+    assert (receipt["output_width"], receipt["output_height"]) == (3, 2)
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        (png((5, 4), alpha=0), "overlay must match"),
+        (PNG, "must contain transparency"),
+        (b"not a PNG", "could not read a PNG overlay"),
+    ],
+)
+def test_invalid_markup_fails_before_request(tmp_path: Path, payload: bytes, message: str) -> None:
+    base, overlay = tmp_path / "base.png", tmp_path / "marks.png"
+    base.write_bytes(PNG)
+    overlay.write_bytes(payload)
+    out = tmp_path / "new" / "result.png"
+    run = CliRunner().invoke(
+        cli.app,
+        [
+            "--prompt",
+            "Replace the marked prop.",
+            "--image",
+            str(base),
+            "--markup",
+            str(overlay),
+            "--out",
+            str(out),
+        ],
+    )
+    assert run.exit_code == 2, run.output
+    assert message in run.stderr
+    assert not out.parent.exists()
+
+
+def test_markup_requires_base_image(tmp_path: Path) -> None:
+    run = CliRunner().invoke(
+        cli.app,
+        [
+            "--prompt",
+            "A frame",
+            "--out",
+            str(tmp_path / "result.png"),
+            "--markup",
+            str(tmp_path / "marks.png"),
+        ],
+    )
+    assert run.exit_code == 2, run.output
+    assert "requires a base image" in run.stderr
     assert list(tmp_path.iterdir()) == []
