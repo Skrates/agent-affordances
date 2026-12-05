@@ -1,0 +1,48 @@
+# sunburst
+
+Generate or edit one PNG with GPT Image, then save it with a JSON receipt. The
+default is `gpt-image-2.6-sunburst`, high quality, at `1536x1024`.
+
+## Install
+
+From the repository root, run `uv tool install ./sunburst` to install the
+command. If the standalone script already occupies `~/.local/bin/sunburst`,
+run `uv run --project sunburst sunburst --guide` from the checkout to use the
+packaged CLI alongside it. Move the standalone script aside before installing
+the package under the same command name.
+
+The command reads `OPENAI_API_KEY`, then `~/.config/openai/api_key` if the variable
+is unset or empty. `OPENAI_BASE_URL` defaults to `https://api.openai.com/v1`.
+
+## Use
+
+```sh
+sunburst --guide
+sunburst --prompt-file brief.txt --size 1536x864 --out shots/plate.png
+sunburst --prompt-file edit.txt --image shots/plate.png --image prop.webp \
+  --complexity low --out shots/plate-edit.png
+sunburst --prompt "Centered brass key, full silhouette and clear margins" \
+  --background transparent --size 1024x1024 --out props/key.png
+```
+
+Run `sunburst --guide` before writing the prompt. It prints the bundled
+[Prime Studios prompting guide](src/sunburst/prompting-guide.md) without an API
+call. Paste the resulting prompt into `--prompt` or save it for `--prompt-file`.
+The command sends the prompt as written. With repeated `--image` flags, put
+the base frame first and name the references by number in the prompt.
+
+Progress and failures go to stderr. On success, stdout shows the PNG path,
+elapsed time, and estimated cost. The adjacent JSON receipt records the
+submitted prompt, model settings, ordered input paths, API usage, estimated
+dollars, elapsed seconds, and request ID. Estimates use
+[standard GPT Image list prices](https://developers.openai.com/api/docs/pricing#image-generation)
+for Sunburst and Flare when usage is available.
+
+Each run expects a fresh image and receipt path. A concurrent invocation for the
+same output stem fails before sending. A killed process can leave a
+`<stem>.sunburst.lock` file, which can be removed after the original process
+has exited.
+
+The request streams. The CLI retries connection establishment failures and HTTP
+429 responses. After a timeout or stream failure with uncertain delivery, check
+the provider's usage before submitting again.
