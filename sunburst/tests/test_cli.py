@@ -348,7 +348,7 @@ def test_markup_multipart_and_auto_size_receipt(tmp_path: Path, mock_http: MockH
 @pytest.mark.parametrize(
     ("payload", "message"),
     [
-        (png((5, 4), alpha=0), "match the first --image"),
+        (png((5, 4), alpha=0), "overlay must match"),
         (PNG, "must contain transparency"),
         (b"not a PNG", "could not read a PNG overlay"),
     ],
