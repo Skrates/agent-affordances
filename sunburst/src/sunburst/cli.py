@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 
 import httpx
 import typer
-from PIL import Image
+from PIL import ExifTags, Image
 
 MODEL = "gpt-image-2.6-sunburst"
 SUNBURST_FLARE_MODELS = {
@@ -54,7 +54,8 @@ def show_guide(value: bool) -> None:
 
 
 def validate_size(size: str, model: str) -> None:
-    if size == "auto" or model not in SUNBURST_FLARE_MODELS:
+    family = re.sub(r"-[0-9]{4}-[0-9]{2}-[0-9]{2}$", "", model)
+    if size == "auto" or family not in SUNBURST_FLARE_MODELS:
         return
     match = re.fullmatch(r"([1-9][0-9]*)x([1-9][0-9]*)", size)
     if match is None:
@@ -85,10 +86,17 @@ def validate_size(size: str, model: str) -> None:
         )
 
 
+def oriented_size(image: Image.Image) -> tuple[int, int]:
+    width, height = image.size
+    if image.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8):
+        return height, width
+    return width, height
+
+
 def markup_upload(markup: Path, base_image: bytes) -> Upload:
     try:
         with Image.open(BytesIO(base_image)) as base:
-            base_size = base.size
+            base_size = oriented_size(base)
     except IMAGE_READ_ERRORS as error:
         raise typer.BadParameter(
             "could not read the first --image", param_hint="--markup"
@@ -98,9 +106,9 @@ def markup_upload(markup: Path, base_image: bytes) -> Upload:
     try:
         with Image.open(BytesIO(data), formats=["PNG"]) as overlay:
             width, height = base_size
-            if overlay.size != base_size:
+            if oriented_size(overlay) != base_size:
                 raise typer.BadParameter(
-                    f"overlay must match the first --image ({width}x{height})",
+                    f"overlay must match the first --image after orientation ({width}x{height})",
                     param_hint="--markup",
                 )
             if overlay.convert("RGBA").getchannel("A").getextrema() == (255, 255):

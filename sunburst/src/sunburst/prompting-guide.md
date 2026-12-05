@@ -33,8 +33,8 @@ reference if iterative edits start to drift.
 
 For a precise local edit, identify the region using a visible landmark or
 circle it on a transparent PNG overlay. Pass the overlay with `--markup` at
-the same pixel dimensions as the first `--image`. Describe the change inside
-the circle and ask for the circle to be absent in the result. If surrounding
+the same displayed dimensions as the first `--image`. Describe the change
+inside the circle and ask for the circle to be absent in the result. If surrounding
 pixels must match exactly, composite the approved region over the original.
 
 ## Choose settings and review

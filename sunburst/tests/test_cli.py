@@ -6,7 +6,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from PIL import Image
+from PIL import ExifTags, Image
 from typer.testing import CliRunner
 
 from sunburst import cli
@@ -289,7 +289,7 @@ def test_invalid_size_fails_before_request(tmp_path: Path, size: str, message: s
             "--size",
             size,
             "--model",
-            "gpt-image-2.5-flare",
+            "gpt-image-2.5-flare-2026-09-08",
         ],
     )
     assert run.exit_code == 2, run.output
@@ -297,20 +297,28 @@ def test_invalid_size_fails_before_request(tmp_path: Path, size: str, message: s
     assert not out.parent.exists()
 
 
-def test_markup_multipart_and_auto_size_receipt(tmp_path: Path, mock_http: MockHTTP) -> None:
+@pytest.mark.parametrize("rotated", [None, "base", "overlay"])
+def test_markup_multipart_and_auto_size_receipt(
+    tmp_path: Path, mock_http: MockHTTP, rotated: str | None
+) -> None:
     base, reference, overlay = (tmp_path / name for name in ("base.jpg", "ref.png", "marks.png"))
-    with Image.new("RGB", (3, 2)) as image:
-        image.save(base)
+    with Image.new("RGB", (2, 3) if rotated == "base" else (3, 2)) as image:
+        orientation = image.getexif()
+        orientation[ExifTags.Base.Orientation] = 6 if rotated == "base" else 1
+        image.save(base, exif=orientation)
     reference.write_bytes(png((5, 4)))
-    with Image.new("RGBA", (3, 2)) as marks:
+    with Image.new("RGBA", (2, 3) if rotated == "overlay" else (3, 2)) as marks:
         marks.putpixel((1, 1), (255, 0, 0, 255))
-        marks.save(overlay)
+        orientation = marks.getexif()
+        orientation[ExifTags.Base.Orientation] = 6 if rotated == "overlay" else 1
+        marks.save(overlay, exif=orientation)
     overlay_bytes = overlay.read_bytes()
 
     def edit(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/v1/images/edits"
         form = request.content
         assert form.index(b'filename="base.jpg"') < form.index(b'filename="ref.png"')
+        assert base.read_bytes() in form
         assert (
             b'name="markup"; filename="marks.png"\r\nContent-Type: image/png\r\n\r\n'
             + overlay_bytes

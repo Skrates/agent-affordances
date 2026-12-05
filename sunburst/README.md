@@ -17,7 +17,7 @@ is unset or empty. `OPENAI_BASE_URL` defaults to `https://api.openai.com/v1`.
 ## Use
 
 Set `--size WIDTHxHEIGHT` in pixels, or use `--size auto` to let the model choose.
-For GPT Image 2.5 and 2.6 Sunburst and Flare, the CLI checks the
+For GPT Image 2.5 and 2.6 Sunburst and Flare, including dated snapshots, the CLI checks the
 [model's size limits](https://developers.openai.com/api/docs/guides/image-generation#size-and-quality-options)
 locally. Use `2048x1152` for a 16:9 image.
 
@@ -40,8 +40,9 @@ the base frame first and name the references by number in the prompt.
 
 Add `--markup overlay.png` to guide a targeted edit on a supported model
 such as GPT Image 2.6 Sunburst or Flare. Draw the annotation on a transparent
-PNG with the same pixel dimensions as the first `--image`. In the prompt,
-name the intended change and which details to preserve.
+PNG that matches the displayed dimensions of the first `--image` after EXIF
+orientation. In the prompt, name the intended change and which details to
+preserve.
 
 Progress and failures go to stderr. On success, stdout shows the PNG path,
 elapsed time, and estimated cost. The adjacent JSON receipt records the
