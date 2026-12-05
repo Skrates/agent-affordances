@@ -31,9 +31,11 @@ reference if iterative edits start to drift.
 > Preserve the camera angle, crop, tabletop grain, daylight direction, and the
 > empty title area. Match the replacement key's contact shadow to the plate.
 
-For a precise local edit, identify the region using a visible landmark. If
-surrounding pixels must match exactly, composite the approved region over the
-original. The full guide covers markup-guided edits, masks, and other formats.
+For a precise local edit, identify the region using a visible landmark or
+circle it on a transparent PNG overlay. Pass the overlay with `--markup` at
+the same pixel dimensions as the first `--image`. Describe the change inside
+the circle and ask for the circle to be absent in the result. If surrounding
+pixels must match exactly, composite the approved region over the original.
 
 ## Choose settings and review
 
