@@ -399,3 +399,122 @@ def test_markup_requires_base_image(tmp_path: Path) -> None:
     assert run.exit_code == 2, run.output
     assert "requires a base image" in run.stderr
     assert list(tmp_path.iterdir()) == []
+
+
+SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8"/></svg>'
+)
+SVG_USAGE = {"input_tokens": 9, "output_tokens": 70, "total_tokens": 79, "model": "author"}
+
+
+def test_svg_out_sends_one_unstreamed_json_request_with_references(
+    tmp_path: Path, mock_http: MockHTTP
+) -> None:
+    reference = tmp_path / "reference.jpg"
+    reference.write_bytes(b"jpeg bytes")
+
+    def edit(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/images/edits"
+        assert json.loads(request.content) == {
+            "model": "gpt-image-2.6-sunburst",
+            "prompt": "Redraw image 1 as a flat icon.",
+            "size": "1024x1024",
+            "quality": "xhigh",
+            "n": 1,
+            "output_format": "svg",
+            "svg": {"reasoning": {"effort": "high"}},
+            "images": [
+                {"image_url": "data:image/jpeg;base64," + base64.b64encode(b"jpeg bytes").decode()}
+            ],
+        }
+        return httpx.Response(
+            200,
+            json={
+                "data": [{"b64_json": base64.b64encode(SVG).decode()}],
+                "usage": USAGE,
+                "svg_usage": SVG_USAGE,
+            },
+        )
+
+    mock_http(edit)
+    out = tmp_path / "icon.SVG"
+    result = CliRunner().invoke(
+        cli.app,
+        [
+            "--prompt",
+            "Redraw image 1 as a flat icon.",
+            "--image",
+            str(reference),
+            "--size",
+            "1024x1024",
+            "--svg-effort",
+            "high",
+            "--out",
+            str(out),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "plus SVG authoring" in result.stdout
+    assert out.read_bytes() == SVG
+    receipt = json.loads(out.with_suffix(".json").read_text())
+    assert receipt["output_format"] == "svg"
+    assert receipt["svg_usage"] == SVG_USAGE
+    assert receipt["images"] == [str(reference)]
+    assert "output_width" not in receipt
+
+
+@pytest.mark.parametrize("payload", [b"\xff\xfe\x00", PNG, b"<html></html>"])
+def test_reply_that_is_not_svg_writes_no_artifacts(
+    tmp_path: Path, mock_http: MockHTTP, payload: bytes
+) -> None:
+    mock_http(
+        lambda request: httpx.Response(
+            200, json={"data": [{"b64_json": base64.b64encode(payload).decode()}]}
+        )
+    )
+    out = tmp_path / "icon.svg"
+    result = CliRunner().invoke(cli.app, ["--prompt", "An icon", "--out", str(out)])
+    assert result.exit_code == 1, result.output
+    assert "did not return" in result.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("arguments", "out_name", "message"),
+    [
+        (["--background", "transparent"], "icon.svg", "needs PNG output"),
+        (["--svg-effort", "low"], "icon.png", "path ending in .svg"),
+        (["--svg-model", "author"], "icon.png", "path ending in .svg"),
+    ],
+)
+def test_svg_options_that_cannot_apply_fail_before_request(
+    tmp_path: Path, arguments: list[str], out_name: str, message: str
+) -> None:
+    result = CliRunner().invoke(
+        cli.app, ["--prompt", "An icon", "--out", str(tmp_path / out_name), *arguments]
+    )
+    assert result.exit_code == 2, result.output
+    assert message in result.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_svg_output_refuses_markup(tmp_path: Path) -> None:
+    base = tmp_path / "base.png"
+    base.write_bytes(PNG)
+    overlay = tmp_path / "marks.png"
+    overlay.write_bytes(png((3, 2), alpha=0))
+    result = CliRunner().invoke(
+        cli.app,
+        [
+            "--prompt",
+            "An icon",
+            "--image",
+            str(base),
+            "--markup",
+            str(overlay),
+            "--out",
+            str(tmp_path / "icon.svg"),
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert "not supported with SVG output" in result.stderr
