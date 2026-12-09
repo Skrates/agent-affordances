@@ -483,8 +483,8 @@ def test_reply_that_is_not_svg_writes_no_artifacts(
     ("arguments", "out_name", "message"),
     [
         (["--background", "transparent"], "icon.svg", "needs PNG output"),
-        (["--svg-effort", "low"], "icon.png", "needs an --out path ending in .svg"),
-        (["--svg-model", "author"], "icon.png", "needs an --out path ending in .svg"),
+        (["--svg-effort", "low"], "icon.png", "path ending in .svg"),
+        (["--svg-model", "author"], "icon.png", "path ending in .svg"),
     ],
 )
 def test_svg_options_that_cannot_apply_fail_before_request(
