@@ -33,8 +33,11 @@ IMAGE_TYPES = {
 }
 
 IMAGE_READ_ERRORS = (Image.DecompressionBombError, OSError, SyntaxError, ValueError)
+# The Images API accepts a base64 data URL of at most this many characters per input image.
+MAX_IMAGE_URL = 20_971_520
 
-type Fields = dict[str, str | int]
+type Fields = dict[str, str | int | dict[str, str | dict[str, str]]]
+type Body = dict[str, object]
 type Upload = tuple[str, tuple[str, bytes, str]]
 type Usage = dict[str, int | dict[str, int] | None]
 
@@ -128,6 +131,23 @@ def png_dimensions(data: bytes) -> tuple[int, int]:
     return dimensions
 
 
+def svg_text(data: bytes) -> str:
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise RenderError("OpenAI did not return SVG text") from error
+    if re.search(r"<svg[\s>]", text) is None:
+        raise RenderError("OpenAI did not return an SVG document")
+    return text
+
+
+def image_reference(path: Path, data: bytes, media_type: str) -> dict[str, str]:
+    url = f"data:{media_type};base64,{base64.b64encode(data).decode()}"
+    if len(url) > MAX_IMAGE_URL:
+        raise typer.BadParameter(f"{path}: too large to send as an SVG reference")
+    return {"image_url": url}
+
+
 def api_key() -> str:
     key = os.environ.get("OPENAI_API_KEY", "").strip()
     if not key:
@@ -139,7 +159,7 @@ def api_key() -> str:
     return key
 
 
-def read_image(response: httpx.Response) -> tuple[bytes, Usage | None]:
+def read_image(response: httpx.Response) -> tuple[bytes, Usage | None, Usage | None]:
     if "text/event-stream" in response.headers.get("content-type", ""):
         for line in response.iter_lines():
             if not line.startswith("data:"):
@@ -154,18 +174,25 @@ def read_image(response: httpx.Response) -> tuple[bytes, Usage | None]:
             if kind.endswith(".partial_image"):
                 typer.echo("  partial image", err=True)
             elif kind.endswith(".completed"):
-                return base64.b64decode(event["b64_json"], validate=True), event.get("usage")
+                return (
+                    base64.b64decode(event["b64_json"], validate=True),
+                    event.get("usage"),
+                    None,
+                )
     else:
         body = json.loads(response.read())
         if data := body.get("data"):
-            return base64.b64decode(data[0]["b64_json"], validate=True), body.get("usage")
+            return (
+                base64.b64decode(data[0]["b64_json"], validate=True),
+                body.get("usage"),
+                body.get("svg_usage"),
+            )
     raise RenderError("the response ended without a final image")
 
 
 def render(
-    client: httpx.Client, endpoint: str, fields: Fields, uploads: list[Upload]
-) -> tuple[bytes, Usage | None, float, str | None]:
-    data = {**fields, "stream": True, "partial_images": 1}
+    client: httpx.Client, endpoint: str, data: Body, uploads: list[Upload]
+) -> tuple[bytes, Usage | None, Usage | None, float, str | None]:
     for attempt in range(1, 5):
         request = client.build_request(
             "POST",
@@ -188,7 +215,7 @@ def render(
             with closing(response):
                 if response.is_success:
                     try:
-                        image, usage = read_image(response)
+                        image, usage, svg_usage = read_image(response)
                     except httpx.RequestError as error:
                         raise RenderError(
                             "image stream dropped. Check usage before retrying"
@@ -198,6 +225,7 @@ def render(
                     return (
                         image,
                         usage,
+                        svg_usage,
                         round(time.monotonic() - started, 1),
                         response.headers.get("x-request-id"),
                     )
@@ -241,7 +269,8 @@ def main(
         Path | None, typer.Option(help="Read the prompt from a UTF-8 file.")
     ] = None,
     out: Annotated[
-        Path | None, typer.Option(help="PNG path. Writes a .json receipt beside it.")
+        Path | None,
+        typer.Option(help="PNG path, or .svg for vector output. Writes a .json receipt beside it."),
     ] = None,
     image: Annotated[
         list[Path] | None,
@@ -259,8 +288,16 @@ def main(
         Literal["low", "medium", "high"] | None, typer.Option(help="Model planning effort.")
     ] = None,
     background: Literal["auto", "opaque", "transparent"] | None = None,
+    svg_model: Annotated[
+        str | None,
+        typer.Option(help="SVG author model, for projects with SVG model selection."),
+    ] = None,
+    svg_effort: Annotated[
+        Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None,
+        typer.Option(help="SVG author reasoning effort."),
+    ] = None,
 ) -> None:
-    """Generate or edit one PNG and save a JSON receipt."""
+    """Generate or edit one PNG or SVG and save a JSON receipt."""
     if (prompt is None) == (prompt_file is None):
         raise typer.BadParameter("give exactly one of --prompt and --prompt-file")
     if out is None:
@@ -272,6 +309,15 @@ def main(
     if markup is not None and not images:
         raise typer.BadParameter(
             "requires a base image supplied with --image", param_hint="--markup"
+        )
+    svg = out.suffix.lower() == ".svg"
+    if not svg and (svg_model is not None or svg_effort is not None):
+        raise typer.BadParameter("needs an --out path ending in .svg", param_hint="--svg-*")
+    if svg and markup is not None:
+        raise typer.BadParameter("not supported with SVG output", param_hint="--markup")
+    if svg and background == "transparent":
+        raise typer.BadParameter(
+            "a transparent background needs PNG output", param_hint="--background"
         )
     validate_size(size, model)
     endpoint = "edits" if images else "generations"
@@ -286,18 +332,35 @@ def main(
             "size": size,
             "quality": quality,
             "n": 1,
-            "output_format": "png",
+            "output_format": "svg" if svg else "png",
         }
+        author: dict[str, str | dict[str, str]] = {}
+        if svg_model is not None:
+            author["model"] = svg_model
+        if svg_effort is not None:
+            author["reasoning"] = {"effort": svg_effort}
+        if author:
+            fields["svg"] = author
         if complexity is not None:
             fields["complexity"] = complexity
         if background is not None:
             fields["background"] = background
-        uploads = []
+        uploads: list[Upload] = []
+        references = []
         for path in images:
             media_type = IMAGE_TYPES.get(path.suffix.lower())
             if media_type is None:
                 raise typer.BadParameter(f"{path}: use a PNG, JPEG, or WebP reference")
-            uploads.append(("image[]", (path.name, path.read_bytes(), media_type)))
+            if svg:
+                references.append(image_reference(path, path.read_bytes(), media_type))
+            else:
+                uploads.append(("image[]", (path.name, path.read_bytes(), media_type)))
+        # SVG output cannot stream, and its nested options need a JSON body.
+        body: Body = (
+            {**fields, **({"images": references} if references else {})}
+            if svg
+            else {**fields, "stream": True, "partial_images": 1}
+        )
         if markup is not None:
             _, (_, base_image, _) = uploads[0]
             uploads.append(markup_upload(markup, base_image))
@@ -315,15 +378,21 @@ def main(
                 headers={"Authorization": f"Bearer {key}"},
                 timeout=httpx.Timeout(900, connect=300),
             ) as client:
-                result, usage, seconds, request_id = render(client, endpoint, fields, uploads)
-            output_width, output_height = png_dimensions(result)
+                result, usage, svg_usage, seconds, request_id = render(
+                    client, endpoint, body, uploads
+                )
+            if svg:
+                svg_text(result)
+                measured: dict[str, object] = {"svg_usage": svg_usage}
+            else:
+                output_width, output_height = png_dimensions(result)
+                measured = {"output_width": output_width, "output_height": output_height}
             cost = estimated_dollars(usage, model)
             record = {
                 "endpoint": endpoint,
                 **fields,
                 "images": [str(path) for path in images],
-                "output_width": output_width,
-                "output_height": output_height,
+                **measured,
                 "usage": usage,
                 "estimated_dollars": cost,
                 "seconds": seconds,
@@ -347,4 +416,6 @@ def main(
     price = "no cost estimate" if usage else "no usage"
     if cost is not None:
         price = f"about ${cost:.3f}"
+        if svg:
+            price += " plus SVG authoring"
     typer.echo(f"{out}  {seconds} s  {price}")

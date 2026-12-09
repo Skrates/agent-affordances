@@ -1,6 +1,6 @@
 # sunburst
 
-Generate or edit one PNG with GPT Image, then save it with a JSON receipt. The
+Generate or edit one PNG or SVG with GPT Image, then save it with a JSON receipt. The
 default is `gpt-image-2.6-sunburst`, `xhigh` quality, at `1536x1024`.
 
 ## Install
@@ -30,6 +30,8 @@ sunburst --prompt-file edit.txt --image shots/plate.png --markup overlay.png \
   --out shots/plate-markup-edit.png
 sunburst --prompt "Centered brass key, full silhouette and clear margins" \
   --background transparent --size 1024x1024 --out props/key.png
+sunburst --prompt-file icon.txt --image reference.jpg --size 1024x1024 \
+  --out icons/app.svg
 ```
 
 Run `sunburst --guide` before writing the prompt. It prints the bundled
@@ -43,6 +45,20 @@ such as GPT Image 2.6 Sunburst or Flare. Draw the annotation on a transparent
 PNG that matches the displayed dimensions of the first `--image` after EXIF
 orientation. In the prompt, name the intended change and which details to
 preserve.
+
+Give `--out` a path ending in `.svg` for
+[SVG output](https://developers.openai.com/api/docs/guides/image-generation#generate-svg-output).
+The image model draws a reference picture, which `--size`, `--quality` and
+`--complexity` control, and an author model writes the SVG from it. The request
+needs a model and project with SVG access. It is sent as JSON without
+streaming, so there is no progress line, and `--image` references travel
+inside it as data URLs. `--markup` and `--background transparent` are refused.
+`--svg-model` names the author model, for example a current GPT model the
+project can use. A project with SVG model selection must pass it: without it
+the API answers 400 and names `svg.model`. `--svg-effort` sets the author's
+reasoning effort. The receipt records
+`svg_usage` in place of pixel dimensions, and the cost estimate covers the
+reference picture only.
 
 Progress and failures go to stderr. On success, stdout shows the PNG path,
 elapsed time, and estimated cost. The adjacent JSON receipt records the
